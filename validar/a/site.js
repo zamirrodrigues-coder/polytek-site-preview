@@ -69,17 +69,49 @@
 })();
 
 /* ---------- aviso de cookies (LGPD) ----------
-   Enquanto a pessoa não decide, o consentimento está negado (definido no topo da página).
-   Aceitar libera publicidade e medição. Recusar mantém tudo negado.
+   Enquanto a pessoa não decide, a publicidade fica negada (definido no topo da página). A medição de
+   visitas também, menos no período de análise (Fatia 35), quando começa na entrada.
+   Aceitar libera publicidade e medição. Recusar nega tudo e, se o Analytics já identificou a visita,
+   avisa a recusa para a exclusão e apaga os cookies dele.
    A escolha fica em localStorage e vale para o site inteiro, páginas antigas incluídas. */
 (function(){
   var CHAVE = 'polytek_consentimento';
   var ler = function(){ try { return localStorage.getItem(CHAVE); } catch(e){ return null; } };
   var gravar = function(v){ try { localStorage.setItem(CHAVE, v); } catch(e){} };
 
+  /* Identificador do Google Analytics neste navegador (cookie _ga), se houver. */
+  function idDoAnalytics(){
+    return (document.cookie.match(/(?:^|;\s*)_ga=GA\d+\.\d+\.(\d+\.\d+)/) || [])[1] || '';
+  }
+
+  /* Apaga os cookies do Google Analytics (_ga e _ga_...) em todos os domínios do endereço. */
+  function apagarMedicao(){
+    var nomes = document.cookie.split(';'), partes = location.hostname.split('.'), dominios = [''];
+    for (var i = 0; i < partes.length - 1; i++) dominios.push('; domain=.' + partes.slice(i).join('.'));
+    for (var n = 0; n < nomes.length; n++) {
+      var nome = nomes[n].split('=')[0].replace(/^\s+|\s+$/g, '');
+      if (!/^_ga(_|$)/.test(nome)) continue;
+      for (var j = 0; j < dominios.length; j++) document.cookie = nome + '=; Max-Age=0; path=/' + dominios[j];
+    }
+  }
+
   function aplicar(v){
     var ok = (v === 'aceito') ? 'granted' : 'denied';
-    if (typeof gtag === 'function') gtag('consent', 'update', { ad_storage: ok, ad_user_data: ok, ad_personalization: ok, analytics_storage: ok });
+    var mudar = function(){
+      if (typeof gtag === 'function') gtag('consent', 'update', { ad_storage: ok, ad_user_data: ok, ad_personalization: ok, analytics_storage: ok });
+      if (v !== 'aceito') apagarMedicao();
+    };
+    /* Recusa (Fatia 35): se o Analytics já identificou a visita, avisa a recusa com o identificador,
+       para a exclusão semanal, e só depois nega a medição e apaga os cookies dele. Sem o Tag Manager
+       na página, nega em 4 segundos. */
+    var id = (v === 'aceito') ? '' : idDoAnalytics();
+    if (id) {
+      var feito = false;
+      var uma = function(){ if (!feito) { feito = true; mudar(); } };
+      window.dataLayer = window.dataLayer || [];
+      window.dataLayer.push({ event: 'consentimento_recusado', id_cliente: id, eventCallback: function(){ setTimeout(uma, 1000); }, eventTimeout: 3000 });
+      setTimeout(uma, 4000);
+    } else mudar();
     /* Microsoft Clarity (Fatia 32): o Tag Manager só o carrega com o aceite. Se ele já estiver
        na página e a pessoa recusar pelo rodapé, apaga os cookies dele e para de gravar; se ela
        aceitar de novo, volta a gravar. Sem o Clarity na página, não faz nada. */
@@ -116,8 +148,11 @@
     el.setAttribute('aria-label', 'Aviso sobre Cookies');
     el.tabIndex = -1;
     el.innerHTML =
-      '<p><strong>Este site usa cookies.</strong> Usamos cookies do Google e da Microsoft para medir as visitas ao site, ' +
-      'ver como as páginas são usadas e quantas pessoas chegam até nós pelos anúncios. Você pode recusar sem perder nenhuma função do site. ' +
+      '<p><strong>Este site usa cookies.</strong> ' + (window.polytekPeriodoAnalise
+        ? 'Medimos as visitas com o Google Analytics desde a entrada no site. Se você aceitar, também usamos cookies do Google e da Microsoft ' +
+          'para ver como as páginas são usadas e quantas pessoas chegam até nós pelos anúncios. Se recusar, a medição para e o que já foi medido é apagado em até 7 dias. '
+        : 'Usamos cookies do Google e da Microsoft para medir as visitas ao site, ' +
+          'ver como as páginas são usadas e quantas pessoas chegam até nós pelos anúncios. Você pode recusar sem perder nenhuma função do site. ') +
       '<a href="/polytek-site-preview/validar/politica-de-privacidade/">Política de Privacidade</a></p>' +
       '<div><button type="button" data-recusar>Recusar</button>' +
       '<button type="button" data-aceitar>Aceitar</button></div>';
@@ -156,6 +191,7 @@
 
   var escolha = ler();
   if (escolha === 'aceito') guardarOrigem();
+  if (escolha === 'recusado') apagarMedicao();
   if (!escolha) mostrar(false);
 
   if (reabrir) reabrir.addEventListener('click', function(){ mostrar(true); });
@@ -218,8 +254,11 @@
     marcar([]);
     try { var o = JSON.parse(sessionStorage.getItem('polytek_origem') || '{}');
       ['gclid','gbraid','wbraid','utm_source','utm_medium','utm_campaign','utm_term','utm_content'].forEach(function(k){ if (o[k]) d[k] = String(o[k]).slice(0, 200); }); } catch(e){}
+    /* O identificador do Analytics só vai ao CRM com o aceite (Fatia 35: no período de análise, o
+       cookie existe antes da escolha). */
+    var aceitou = false; try { aceitou = localStorage.getItem('polytek_consentimento') === 'aceito'; } catch(e){}
     var ga = (document.cookie.match(/(?:^|;\s*)_ga=GA\d+\.\d+\.(\d+\.\d+)/) || [])[1];
-    if (ga) d.ga_client_id = ga;
+    if (ga && aceitou) d.ga_client_id = ga;
     Object.keys(d).forEach(function(k){ if (d[k] === '' && k !== 'website') delete d[k]; });
     botao.disabled = true; avisar('Enviando...');
     fetch(form.action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) })
